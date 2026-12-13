@@ -6,13 +6,17 @@ import ServiceManagement
 // main.swift). Shows a status item with Pause, Preview, Config…, Start at
 // Login, and Quit. A presence-gated sparse scheduler deals the next
 // shuffle-bag line every 8–20 minutes of *active* time (both bounds come
-// from the JSON config file) and shows the fading pill; it stays silent on
-// idle, lock, screensaver, sleep, and secure input. It also stays silent while
-// the screen is being captured, unless Hide While Sharing is off.
+// from the JSON config file) and delivers it with an abrupt arrival on the
+// configured display and anchor; if the line is not clicked within the
+// escalation deadline the screen dims until it is. It stays silent on idle,
+// lock, screensaver, sleep, and secure input, and closes a waiting line
+// quietly when presence goes away. It also stays silent while the screen is
+// being captured, unless Hide While Sharing is off.
 // Pause is sticky across launches; Start at Login registers the app bundle
-// via SMAppService (on by default after first launch). Lines and interval
-// live in `~/Library/Application Support/Anear/config.json` (see
-// `ConfigStore`).
+// via SMAppService (on by default after first launch). Lines, interval, and
+// placement live in `~/Library/Application Support/Anear/config.json` (see
+// `ConfigStore`); delivery outcomes live in `attention.json` (see
+// `AttentionStore`).
 
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)  // no Dock icon
@@ -36,9 +40,11 @@ private final class IntervalRange: @unchecked Sendable {
 final class MenuActions: NSObject, NSMenuItemValidation {
     let overlay = OverlayController()
     private let configStore = ConfigStore(fileURL: ConfigStore.defaultFileURL())
+    private let attentionStore = AttentionStore(fileURL: AttentionStore.defaultFileURL())
     private let intervalRange = IntervalRange(min: 8 * 60, max: 20 * 60)
     private let pauseStore = PauseStore(defaults: .standard)
     private var config: AnearConfig
+    private var attentionLog: AttentionLog
     private var lines: [Line]
     private var bag = ShuffleBag()
     private var scheduler: SparseScheduler
@@ -66,6 +72,8 @@ final class MenuActions: NSObject, NSMenuItemValidation {
     weak var loginItem: NSMenuItem?
     /// The Hide While Sharing checkbox, painted from `captureStore`.
     weak var suppressItem: NSMenuItem?
+    /// The last week's noticing line, a disabled display-only item.
+    weak var noticedItem: NSMenuItem?
     /// Validated off while capture is latched — a click would deal a line onto
     /// the shared screen; `validateMenuItem` is what makes that stick. A pause
     /// does not disable it.
@@ -75,7 +83,7 @@ final class MenuActions: NSObject, NSMenuItemValidation {
     private lazy var configWindow = ConfigWindow(
         fileURL: configStore.fileURL,
         onSave: { [weak self] config in self?.saveConfig(config) },
-        onPreview: { [weak self] text, followCursor, holdDuration in
+        onPreview: { [weak self] text, draft, kind in
             // This path has no `menuNeedsUpdate` sample of its own, so it
             // samples first: with the attach event missing, the latch can be
             // almost a second old and a line must not land on the share. A
@@ -85,14 +93,16 @@ final class MenuActions: NSObject, NSMenuItemValidation {
             guard !self.captureHold.isCaptured else { return }
             self.overlay.show(
                 text: text,
-                followCursor: followCursor,
-                holdDuration: holdDuration
+                config: draft,
+                isPreview: true,
+                escalateNow: kind == .dim
             )
         }
     )
 
     override init() {
         config = configStore.load()
+        attentionLog = attentionStore.load()
         lines = config.lines
         intervalRange.min = config.minIntervalSeconds
         intervalRange.max = config.maxIntervalSeconds
@@ -104,6 +114,18 @@ final class MenuActions: NSObject, NSMenuItemValidation {
         )
         pauseState = pauseStore.load(at: Date())
         super.init()
+        // The config's activity window is what `PresenceMonitor` compares idle
+        // time against; the scheduler constant is only the fallback.
+        presence.activeWithin = config.activeWithinDuration
+        // Escalation answers to the same gates as the countdown: a capture or a
+        // pause that began after the line was shown must win over the dim.
+        // Presence is asked separately (`isHumanPresent`) because losing it is
+        // an `.away`, not an interruption.
+        overlay.canEscalate = { [weak self] in
+            guard let self else { return false }
+            return !self.captureHold.isCaptured && !self.pauseState.isPaused
+        }
+        overlay.isHumanPresent = { [weak self] in self?.presence.isPresent ?? false }
         // Sticky pause: restore the persisted pause state before the first
         // tick, so a relaunch during a pause starts paused. `load` reads an
         // expired timed pause back as running.
@@ -156,6 +178,11 @@ final class MenuActions: NSObject, NSMenuItemValidation {
         // and never writes `PauseStore`: a capture is not a choice the user
         // made.
         refreshCapture()
+        // Presence gates the delivery loop, not just the countdown: a line that
+        // is waiting for a click when the user walks away is closed quietly as
+        // `.away`, and a dim already up lets go. Losing presence is not an
+        // interruption — nobody chose it — so it gets its own outcome.
+        overlay.presenceChanged(isPresent: presence.isPresent)
         let present = CapturePolicy.schedulerIsPresent(
             humanPresent: presence.isPresent,
             captureLatched: captureHold.isCaptured
@@ -165,8 +192,8 @@ final class MenuActions: NSObject, NSMenuItemValidation {
         guard fired, let text = bag.next(from: lines.map(\.text)) else { return }
         overlay.show(
             text: text,
-            followCursor: config.followCursor,
-            holdDuration: config.holdDuration
+            config: config,
+            onOutcome: { [weak self] record in self?.record(record) }
         )
     }
 
@@ -194,10 +221,10 @@ final class MenuActions: NSObject, NSMenuItemValidation {
     /// *before* anything repaints — the countdown item reads the scheduler, so
     /// it would otherwise show the wait that resume throws away.
     ///
-    /// A pause also closes an already-visible pill: its hold is cut short and
-    /// the normal fade starts now, so a line on screen does not outlive the
-    /// pause. Resume and expiry arrive here with `.running` and leave the
-    /// overlay alone.
+    /// A pause also closes an already-visible line: its hold — or the dim —
+    /// is cut short and the normal fade starts now, so a line on screen does
+    /// not outlive the pause. Resume and expiry arrive here with `.running`
+    /// and leave the overlay alone.
     private func apply(_ state: PauseState) {
         pauseState = state
         scheduler.setPaused(state.isPaused)
@@ -273,6 +300,9 @@ final class MenuActions: NSObject, NSMenuItemValidation {
             }
         }
         suppressItem?.state = captureStore.isEnabled() ? .on : .off
+        // The weekly noticing line. Cheap enough to recompute here: the log is
+        // capped at 500 entries and `updateTitles` is the one repaint path.
+        noticedItem?.title = attentionLog.summary(now: Date()).statusLine
         // Preview survives a pause — it is for checking lines, not the cadence
         // — but not a capture: that click would put a line on the shared screen.
         // Capture wins here only when both are true; the countdown row above
@@ -307,6 +337,20 @@ final class MenuActions: NSObject, NSMenuItemValidation {
         updateTitles()
     }
 
+    /// Files one delivery outcome and repaints the menu's stats line. Best
+    /// effort on disk: a failed write must never break a delivery.
+    private func record(_ record: AttentionRecord) {
+        attentionLog.append(
+            AttentionEntry(
+                at: Date(),
+                outcome: record.outcome,
+                secondsToAcknowledge: record.secondsToAcknowledge
+            )
+        )
+        try? attentionStore.save(attentionLog)
+        updateTitles()
+    }
+
     @objc func preview(_ sender: Any?) {
         // The click samples capture itself rather than trusting the sample
         // `menuNeedsUpdate` took when the menu opened: a share can start in
@@ -315,11 +359,9 @@ final class MenuActions: NSObject, NSMenuItemValidation {
         refreshCapture()
         guard !captureHold.isCaptured else { return }
         if let text = bag.next(from: lines.map(\.text)) {
-            overlay.show(
-                text: text,
-                followCursor: config.followCursor,
-                holdDuration: config.holdDuration
-            )
+            // A preview is never logged, but it runs the full flow — the dim
+            // included. Pause and presence do not apply: this was asked for.
+            overlay.show(text: text, config: config, isPreview: true)
         }
     }
 
@@ -338,7 +380,10 @@ final class MenuActions: NSObject, NSMenuItemValidation {
     }
 
     @objc func openConfig(_ sender: Any?) {
-        configWindow.show(config: config)
+        configWindow.show(
+            config: config,
+            stats: attentionLog.summary(now: Date()).detailLine
+        )
     }
 
     /// Save from the Config window: validate, persist the JSON file, then
@@ -346,7 +391,9 @@ final class MenuActions: NSObject, NSMenuItemValidation {
     /// next countdown rolls from the new range, and `resetCountdown` applies
     /// it immediately without firing. The shuffle bag refills on its next
     /// deal, because `ShuffleBag.next` rebuilds any deck that is not a
-    /// subset of the current pool.
+    /// subset of the current pool. The activity window is live on the next
+    /// presence sample, and the new placement/arrival/escalation settings
+    /// apply from the next line.
     private func saveConfig(_ newConfig: AnearConfig) {
         var validated = newConfig
         validated.validate()
@@ -355,6 +402,7 @@ final class MenuActions: NSObject, NSMenuItemValidation {
         lines = validated.lines
         intervalRange.min = validated.minIntervalSeconds
         intervalRange.max = validated.maxIntervalSeconds
+        presence.activeWithin = validated.activeWithinDuration
         scheduler.resetCountdown()
     }
 
@@ -447,6 +495,12 @@ let countdownItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
 countdownItem.isEnabled = false
 menu.addItem(countdownItem)
 menuActions.countdownItem = countdownItem
+// Last week's noticing, read-only: display only, like the countdown. Its title
+// is repainted by `updateTitles` and whenever an outcome lands.
+let noticedItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+noticedItem.isEnabled = false
+menu.addItem(noticedItem)
+menuActions.noticedItem = noticedItem
 menu.addItem(.separator())
 // Pause is a submenu of the five durations, each of which starts that pause
 // from now, plus Resume Now while a pause is in effect. The parent carries no

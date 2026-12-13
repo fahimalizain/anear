@@ -4,11 +4,14 @@ import Carbon
 
 /// Decides whether the human is actually at the machine and it is safe to
 /// show a line. `isPresent` is true only when ALL of:
-/// - seconds since last input < `SchedulerTiming.idleThreshold`
+/// - seconds since last input < `activeWithin`
 /// - the screen is not locked
 /// - the screensaver is not running
 /// - screens are not asleep
 /// - secure event input is not enabled (e.g. a password field)
+///
+/// `activeWithin` is set from the config's `activeWithinMinutes`; the scheduler
+/// constant is only the fallback for an app that has not set it yet.
 ///
 /// Idle time is polled on every read with the standard HID idle query
 /// (`.combinedSessionState`, any input event — no Accessibility permission).
@@ -18,6 +21,10 @@ final class PresenceMonitor: NSObject {
     private var locked = false
     private var screensaverRunning = false
     private var screensAsleep = false
+
+    /// How recently the human must have touched the machine to count as
+    /// present. The app refreshes this on load and on Save.
+    var activeWithin: TimeInterval = SchedulerTiming.idleThreshold
 
     override init() {
         super.init()
@@ -62,7 +69,7 @@ final class PresenceMonitor: NSObject {
             .combinedSessionState,
             eventType: CGEventType(rawValue: ~0)!
         )
-        return idle < SchedulerTiming.idleThreshold
+        return idle < activeWithin
             && !locked
             && !screensaverRunning
             && !screensAsleep

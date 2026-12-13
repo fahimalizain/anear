@@ -163,10 +163,13 @@ final class DimPanel: NSPanel {
             let hold = HoldTargetView()
             hold.requiredSeconds =
                 HoldGesture(baseSeconds: holdSeconds, surface: .dim).requiredSeconds
-            hold.addSubview(card)
-            card.frame = NSRect(origin: .zero, size: size)
-            card.autoresizingMask = [.width, .height]
+            // Size the target before adding the card: resizing it afterwards
+            // would autoresize the card by the same delta, doubling it off
+            // center.
             hold.frame = NSRect(origin: .zero, size: size)
+            hold.addSubview(card)
+            card.frame = hold.bounds
+            card.autoresizingMask = [.width, .height]
             target = hold
         }
         cardTarget = target

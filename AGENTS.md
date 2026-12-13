@@ -3,12 +3,13 @@
 ## What this is
 
 Anear is a work-in-progress macOS 14+ menu-bar accessory that runs Dock-less
-(no Dock icon) and draws ambient first-person lines as a small fading pill
-near the cursor every 8–20 minutes of *active* time. It is an SPM package
-with two targets: the `AnearCore` library (pure, AppKit-free logic) and the
-`Anear` executable (the AppKit/SwiftUI app). For the human-facing product
-detail — preview, config window, login item, the starter pack — read
-`README.md`. This file is the operating manual for agents.
+(no Dock icon) and delivers ambient first-person lines every 8–20 minutes of
+*active* time: an abrupt, tinted pill on a configured anchor of a chosen
+display, which waits to be clicked and escalates to dimming the screens if it
+is not. It is an SPM package with two targets: the `AnearCore` library (pure,
+AppKit-free logic) and the `Anear` executable (the AppKit/SwiftUI app). For the
+human-facing product detail — preview, config window, login item, the starter
+pack — read `README.md`. This file is the operating manual for agents.
 
 ## Layout
 
@@ -91,9 +92,11 @@ is fine; the PR squash is what lands on master.
 
 ## Invariants agents must not break
 
-- **Config vs runtime state.** Lines, interval bounds, and `followCursor`
-  live in `~/Library/Application Support/Anear/config.json` via `ConfigStore`.
-  Pause and Start-at-Login stay in UserDefaults. The pause is persisted as an
+- **Config vs runtime state.** Lines, interval bounds, the activity window,
+  placement (display + anchor), arrival (sound, haptic), escalation, and
+  `followCursor` live in `~/Library/Application Support/Anear/config.json` via
+  `ConfigStore`. Pause and Start-at-Login stay in UserDefaults. The pause is
+  persisted as an
   explicit state: running, indefinite, or an absolute wall-clock deadline.
   A relaunch mid-pause comes back paused, same deadline, same option ticked,
   and a deadline that passed while the app was closed reads as running. The
@@ -101,17 +104,43 @@ is fine; the PR squash is what lands on master.
   indefinite pause, and anything unreadable or half-written reads as
   **running**, never a stuck pause.
 - **New JSON keys.** Existing files on disk must keep decoding. Add
-  `decodeIfPresent` (or equivalent) with a safe default. A failed decode
-  drops the user onto the starter pack — that is a regression. Add a
+  `decodeIfPresent` (or equivalent) with a safe default, and make enum-typed
+  keys read an unknown raw value as their default instead of throwing. A failed
+  decode drops the user onto the starter pack — that is a regression. Add a
   handwritten-JSON test without the new key (see `ConfigStoreTests`).
 - **Scheduler semantics.** Idle (`isPresent == false`) *freezes* the leftover
   wait — no backlog after a long absence. Pause *discards* it; resume rolls a
   fresh interval. A timed pause **expiring** is a resume too: the tick runs
   the same `apply` as Resume Now, so expiry rolls a fresh interval and a line
   never fires at the moment a pause lapses. Do not collapse these.
-- **Overlay must not activate the app.** The pill is a non-activating,
-  click-through panel. The Config window is the only place `NSApp.activate`
-  runs.
+- **Overlay must not activate the app.** The pill and the dim are
+  non-activating panels that never become key; the Config window is the only
+  place `NSApp.activate` runs. The pill is no longer click-through — clicking
+  it is the acknowledgement — but a click must never pull keyboard focus from
+  the app underneath.
+- **Escalation never traps.** With escalation on, an unacknowledged line dims
+  the screens (all of them by default) and re-presents the line large and
+  centered on the target display; a click anywhere dismisses it, the 60 s
+  safety cap releases it on its own, and no keyboard focus is needed. With
+  escalation off the pill falls back to the `holdSeconds` hold-then-fade.
+  The dim's panels sit at `.screenSaver` level with
+  `.canJoinAllSpaces` + `.fullScreenAuxiliary`.
+- **Presence gates delivery, not just the countdown.** `activeWithinMinutes`
+  (default 2) is the idle window `PresenceMonitor` compares against, and
+  `SparseScheduler` still freezes while not present. A line waiting for a
+  click when presence goes away is closed quietly as `.away`
+  (`AttentionPolicy`), never escalated; lock, sleep, screensaver, and idling
+  past the window all end it, before or after the dim. Preview is exempt.
+- **Capture and pause outrank escalation.** A pause dismisses the pill *and*
+  the dim; a capture cuts both in one frame and keeps the dim from starting.
+  Every panel re-applies `sharingType = .none` when it is ordered front.
+- **Previews are never logged.** Menu Preview and both Config window previews
+  run the full flow — the dim included — but write nothing to the attention
+  log, and pause or presence never dismiss them.
+- **Attention log.** `<App Support>/Anear/attention.json` via
+  `AttentionStore`, bounded to the last 500 entries, pretty-printed like
+  `config.json`. `.away` entries are left out of `shown` and the noticed
+  counts. Its tests use a unique temp file per test, never the real path.
 - **Status item is a glyph.** Never put a title on the status button. Paused
   state is `appearsDisabled` + tooltip `Anear · paused`. The leftover wait is
   a *disabled menu item* — `Next in 5m 15s` while running, `Paused` while
@@ -120,15 +149,18 @@ is fine; the PR squash is what lands on master.
   toggles to `Resume`. The ticked duration and the `Resume Now` entry (shown
   only while a pause is in effect) carry that state instead.
 - **Preview ignores the pause.** The Preview item and the Config window's
-  preview always deal and show a line on demand, paused or not. That is
-  deliberate — Preview is for checking your lines, not for the cadence.
+  previews always deal and show a line on demand, paused or not, and they run
+  the full escalation flow. That is deliberate — Preview is for checking your
+  lines, not for the cadence.
 - **Pausing dismisses a visible pill.** Choosing a duration cancels the
-  remaining hold and starts the normal fade immediately, so a line already on
-  screen does not outlive the pause. Resume and expiry do not touch the
-  overlay.
-- **AnearCore stays testable.** Placement (`OverlayGeometry`), timing,
-  scheduler, config, shuffle bag, countdown format — pure functions/types
-  with tests. AppKit types stay in `Sources/Anear` and are generally untested.
+  remaining hold (or the dim) and starts the normal fade immediately, so a line
+  already on screen does not outlive the pause. Resume and expiry do not touch
+  the overlay.
+- **AnearCore stays testable.** Placement (`OverlayGeometry`,
+  `AnchorPlacement`), timing, scheduler, config, shuffle bag, countdown format,
+  the accent palette, the escalation/presence policy, and the attention log
+  are pure functions/types with tests. AppKit types stay in `Sources/Anear` and
+  are generally untested.
 - **ConfigStore tests** use a unique temp file per test. Never the real
   Application Support path.
 - **`swift run` is not an app bundle.** Do not consume the one-shot login-item
@@ -138,9 +170,19 @@ is fine; the PR squash is what lands on master.
 
 ## Where to look
 
-- Overlay show/hold/fade + cursor tracking: `Sources/Anear/OverlayController.swift`
-- Placement math: `Sources/AnearCore/OverlayGeometry.swift`
+- Delivery lifecycle (pill → click → dim → outcome):
+  `Sources/Anear/OverlayController.swift`
+- Pill content, arrival, accent tint: `Sources/Anear/OverlayPanel.swift`
+- Dim panels per screen: `Sources/Anear/DimPanel.swift`
+- Display choice → `NSScreen`, and stable display ids:
+  `Sources/Anear/ScreenResolver.swift`
+- Placement math: `Sources/AnearCore/OverlayGeometry.swift`,
+  `Sources/AnearCore/AnchorPlacement.swift`
 - Scheduler: `Sources/AnearCore/SparseScheduler.swift`
+- Escalation/presence policy: `Sources/AnearCore/AttentionTimeline.swift`
+- Attention log + weekly summary: `Sources/AnearCore/AttentionLog.swift`,
+  `Sources/AnearCore/AttentionStore.swift`
+- Accent palette: `Sources/AnearCore/PillPalette.swift`
 - Pause state + persistence: `Sources/AnearCore/PauseState.swift`,
   `Sources/AnearCore/PauseStore.swift`
 - Presence gate: `Sources/Anear/PresenceMonitor.swift`

@@ -2,13 +2,13 @@ import AnearCore
 import AppKit
 import QuartzCore
 
-/// Owns one delivery from arrival to outcome: the pill, the click that
-/// acknowledges it, the dim that takes over when the click does not come, and
+/// Owns one delivery from arrival to outcome: the pill, the press-and-hold that
+/// acknowledges it, the dim that takes over when the hold does not come, and
 /// the outcome reported back to the attention log.
 ///
 /// The panels are non-activating; the Config window is still the only place the
-/// app activates itself. The pill and the dim are click targets — that is how a
-/// line is answered — but a click never pulls keyboard focus from the app
+/// app activates itself. The pill and the dim's card are hold targets — that is
+/// how a line is answered — but a press never pulls keyboard focus from the app
 /// underneath.
 final class OverlayController {
     private let panel = OverlayPanel()
@@ -23,6 +23,12 @@ final class OverlayController {
     private var releaseWork: DispatchWorkItem?
     private var holdWork: DispatchWorkItem?
     private var dimIsUp = false
+    /// When the dim went up; the 60 s safety cap is measured from here so a
+    /// deferred release can re-check the same deadline after a press ends.
+    private var dimEscalatedAt: Date?
+    /// Guards `escalate` against a re-entrant call from a hold's end callback
+    /// while the dim is being presented.
+    private var isEscalating = false
 
     /// One delivery in flight. `onOutcome` is nil for previews, and
     /// `isPreview` keeps them out of the log even when they do report.
@@ -33,6 +39,7 @@ final class OverlayController {
         var display: PlacementDisplay
         var allScreens: Bool
         var isPreview: Bool
+        var holdSeconds: TimeInterval
         var timeline: AttentionTimeline
         var onOutcome: ((AttentionRecord) -> Void)?
     }
@@ -49,7 +56,7 @@ final class OverlayController {
     var isHumanPresent: () -> Bool = { true }
 
     private enum ExitStyle {
-        /// The click: a quick pop, then gone.
+        /// The answer: a quick pop, then gone.
         case answered
         /// The old fade: pause, presence gone, escalation-off hold, and the
         /// away dismissal.
@@ -72,7 +79,7 @@ final class OverlayController {
     }
 
     /// Delivers one line: picks the tint, places the pill, plays the cues, then
-    /// waits for a click. With escalation on, the dim takes over at
+    /// waits for a press-and-hold. With escalation on, the dim takes over at
     /// `escalateAfterSeconds`; without it, the pill holds and fades after
     /// `holdDuration`. A preview runs the same flow — escalation included — but
     /// is never reported, so previews never enter the log.
@@ -94,6 +101,7 @@ final class OverlayController {
         stopTracking()
         dim.dismiss(animated: true)
         dimIsUp = false
+        dimEscalatedAt = nil
 
         var generator = SystemRandomNumberGenerator()
         let accent = PillPalette.next(excluding: lastAccent, using: &generator)
@@ -112,6 +120,7 @@ final class OverlayController {
             display: config.placement.display,
             allScreens: config.dimAllScreens,
             isPreview: isPreview,
+            holdSeconds: config.holdToAcknowledgeDuration,
             timeline: timeline,
             onOutcome: onOutcome
         )
@@ -136,7 +145,7 @@ final class OverlayController {
                 execute: work
             )
         } else {
-            // Escalation off: the old hold-then-fade. The pill is still a click
+            // Escalation off: the old hold-then-fade. The pill is still a hold
             // target, and an unacknowledged one is logged as ignored.
             let work = DispatchWorkItem { [weak self] in self?.holdExpired(token: token) }
             holdWork = work
@@ -173,11 +182,15 @@ final class OverlayController {
 
     private func presentPill(text: String, config: AnearConfig, accent: PillAccent) {
         let token = generation
+        panel.holdModel.reset()
+        panel.configureHold(baseSeconds: config.holdToAcknowledgeDuration)
         panel.onAcknowledge = { [weak self] in self?.acknowledge(token: token) }
+        panel.onHoldEnded = { [weak self] in self?.pillHoldEnded(token: token) }
         panel.hostingView.rootView = PillView(
             text: text,
             accent: accent,
-            entryTilt: PillPalette.arrivalTilt(for: accent)
+            entryTilt: PillPalette.arrivalTilt(for: accent),
+            hold: panel.holdModel
         )
         panel.hostingView.layoutSubtreeIfNeeded()
         var size = panel.hostingView.fittingSize
@@ -225,6 +238,10 @@ final class OverlayController {
     /// every screen (or just the target, per config) to dark. The pill is cut,
     /// not faded — the eye should follow the line, not a dissolve.
     private func escalate(token: UUID) {
+        guard !isEscalating else { return }
+        isEscalating = true
+        defer { isEscalating = false }
+
         guard token == generation, let delivery else { return }
         guard delivery.isPreview || canEscalate() else {
             finish(outcome: .interrupted, exit: .cut, token: token)
@@ -235,12 +252,18 @@ final class OverlayController {
             switch AttentionPolicy.decision(
                 timeline: delivery.timeline,
                 isPresent: isHumanPresent(),
+                isPressing: panel.isPressing,
                 at: Date()
             ) {
             case .escalate:
                 break
             case .away:
                 finish(outcome: AttentionPolicy.awayOutcome, exit: .dismissed, token: token)
+                return
+            case .deferToHold:
+                // The deadline came due under a press. The hold's end decides
+                // what happens next: completion acknowledges, a release brings
+                // us straight back here.
                 return
             case .wait:
                 // The work item fired at or past its deadline, so `.wait` means
@@ -254,6 +277,7 @@ final class OverlayController {
         }
 
         cancelEscalationWork()
+        panel.cancelHold()
         panel.alphaValue = 0
         panel.orderOut(nil)
         stopTracking()
@@ -264,10 +288,13 @@ final class OverlayController {
             accent: delivery.accent,
             on: ScreenResolver.screen(for: delivery.display),
             allScreens: delivery.allScreens,
+            holdSeconds: delivery.holdSeconds,
+            onHoldEnded: { [weak self] in self?.dimHoldEnded(token: token) },
             onAcknowledge: { [weak self] in self?.acknowledge(token: token) }
         )
 
         let escalatedAt = Date()
+        dimEscalatedAt = escalatedAt
         let releaseAt = delivery.timeline.releaseDeadline(escalatedAt: escalatedAt)
         let work = DispatchWorkItem { [weak self] in self?.releaseDim(token: token) }
         releaseWork = work
@@ -277,8 +304,8 @@ final class OverlayController {
         )
     }
 
-    /// A click on the pill, or anywhere on the dim. Which one decides the
-    /// outcome: the dim only exists once the pill gave up waiting.
+    /// A completed hold on the pill, or on the dim's card. Which one decides
+    /// the outcome: the dim only exists once the pill gave up waiting.
     private func acknowledge(token: UUID) {
         guard token == generation, delivery != nil else { return }
         finish(
@@ -289,10 +316,35 @@ final class OverlayController {
     }
 
     /// The safety cap: present but unanswered for the whole window, so the dim
-    /// lets go and the outcome is the honest ignored.
+    /// lets go and the outcome is the honest ignored. A press on the card that
+    /// is still in flight defers the release; the card's press end asks again.
     private func releaseDim(token: UUID) {
-        guard token == generation, dimIsUp else { return }
+        guard token == generation, dimIsUp, let delivery, let escalatedAt = dimEscalatedAt
+        else { return }
+        let decision = AttentionPolicy.dimRelease(
+            timeline: delivery.timeline,
+            escalatedAt: escalatedAt,
+            isPressing: dim.isPressing,
+            at: Date()
+        )
+        guard decision == .release else { return }
         finish(outcome: .ignored, exit: .released, token: token)
+    }
+
+    /// A pill press ended without completing. If the escalation deadline came
+    /// due while the press was down, fire it now rather than leaving the line
+    /// waiting for a timer that already ran.
+    private func pillHoldEnded(token: UUID) {
+        guard token == generation, !dimIsUp, let delivery else { return }
+        guard delivery.timeline.shouldEscalate(at: Date()) else { return }
+        escalate(token: token)
+    }
+
+    /// The same for the dim: the safety cap is due, but the card was still
+    /// being held when it passed.
+    private func dimHoldEnded(token: UUID) {
+        guard token == generation, dimIsUp else { return }
+        releaseDim(token: token)
     }
 
     /// Escalation off: the pill's hold ran out and the old fade starts now.
@@ -308,6 +360,7 @@ final class OverlayController {
         let delivery = self.delivery
         self.delivery = nil
         cancelWork()
+        panel.cancelHold()
         if let delivery, !delivery.isPreview {
             report(outcome, for: delivery)
         }
@@ -329,6 +382,7 @@ final class OverlayController {
             cutEverything()
         }
         dimIsUp = false
+        dimEscalatedAt = nil
     }
 
     private func report(_ outcome: AttentionOutcome, for delivery: Delivery) {
@@ -356,11 +410,13 @@ final class OverlayController {
     }
 
     private func cutEverything() {
+        panel.cancelHold()
         panel.alphaValue = 0
         panel.orderOut(nil)
         dim.dismiss(animated: false)
         stopTracking()
         dimIsUp = false
+        dimEscalatedAt = nil
     }
 
     /// The acknowledgement exit: a quick pop, then gone. Short enough to feel

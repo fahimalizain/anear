@@ -52,12 +52,18 @@ struct AttentionTimelineTests {
         let pending = timeline()
 
         #expect(
-            AttentionPolicy.decision(timeline: pending, isPresent: false, at: shownAt) == .away
+            AttentionPolicy.decision(
+                timeline: pending,
+                isPresent: false,
+                isPressing: false,
+                at: shownAt
+            ) == .away
         )
         #expect(
             AttentionPolicy.decision(
                 timeline: pending,
                 isPresent: false,
+                isPressing: true,
                 at: shownAt.addingTimeInterval(30)
             ) == .away
         )
@@ -70,6 +76,7 @@ struct AttentionTimelineTests {
             AttentionPolicy.decision(
                 timeline: pending,
                 isPresent: true,
+                isPressing: false,
                 at: shownAt.addingTimeInterval(5)
             ) == .wait
         )
@@ -77,6 +84,7 @@ struct AttentionTimelineTests {
             AttentionPolicy.decision(
                 timeline: pending,
                 isPresent: true,
+                isPressing: false,
                 at: shownAt.addingTimeInterval(20)
             ) == .escalate
         )
@@ -89,8 +97,87 @@ struct AttentionTimelineTests {
             AttentionPolicy.decision(
                 timeline: off,
                 isPresent: true,
+                isPressing: false,
                 at: shownAt.addingTimeInterval(100)
             ) == .wait
+        )
+    }
+
+    @Test func aPressInFlightDefersTheDeadline() {
+        let pending = timeline()
+
+        #expect(
+            AttentionPolicy.decision(
+                timeline: pending,
+                isPresent: true,
+                isPressing: true,
+                at: shownAt.addingTimeInterval(20)
+            ) == .deferToHold
+        )
+    }
+
+    @Test func aReleasedPressLetsTheDeadlineAct() {
+        let pending = timeline()
+
+        // The press ended without completing: the deadline is still due, so it
+        // fires on the very next evaluation.
+        #expect(
+            AttentionPolicy.decision(
+                timeline: pending,
+                isPresent: true,
+                isPressing: false,
+                at: shownAt.addingTimeInterval(20.1)
+            ) == .escalate
+        )
+    }
+
+    @Test func aPressBeforeTheDeadlineStillWaits() {
+        let pending = timeline()
+
+        #expect(
+            AttentionPolicy.decision(
+                timeline: pending,
+                isPresent: true,
+                isPressing: true,
+                at: shownAt.addingTimeInterval(5)
+            ) == .wait
+        )
+    }
+
+    @Test func dimCapWaitsForAPressInFlight() {
+        let pending = timeline()
+        let escalatedAt = shownAt.addingTimeInterval(25)
+        let capDue = escalatedAt.addingTimeInterval(AttentionTimeline.safetyCapSeconds)
+
+        #expect(
+            AttentionPolicy.dimRelease(
+                timeline: pending,
+                escalatedAt: escalatedAt,
+                isPressing: true,
+                at: capDue
+            ) == .hold
+        )
+        #expect(
+            AttentionPolicy.dimRelease(
+                timeline: pending,
+                escalatedAt: escalatedAt,
+                isPressing: false,
+                at: capDue
+            ) == .release
+        )
+    }
+
+    @Test func dimCapIsStillHeldBeforeItIsDue() {
+        let pending = timeline()
+        let escalatedAt = shownAt.addingTimeInterval(25)
+
+        #expect(
+            AttentionPolicy.dimRelease(
+                timeline: pending,
+                escalatedAt: escalatedAt,
+                isPressing: false,
+                at: escalatedAt
+            ) == .hold
         )
     }
 

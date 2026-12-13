@@ -2,9 +2,9 @@ import Foundation
 
 /// How one delivered line ended.
 public enum AttentionOutcome: String, CaseIterable, Codable, Sendable {
-    /// Clicked while the pill was still up.
+    /// Held on the pill until it let go.
     case acknowledgedInPill
-    /// Clicked anywhere on the dim, after the pill gave up waiting.
+    /// Held on the dim's card, after the pill gave up waiting.
     case acknowledgedAfterDim
     /// The dim ran into its safety cap and let go with nobody answering.
     case ignored
@@ -33,7 +33,7 @@ public enum AttentionOutcome: String, CaseIterable, Codable, Sendable {
 /// put in the log.
 public struct AttentionRecord: Equatable, Sendable {
     public var outcome: AttentionOutcome
-    /// Seconds from show to the click; `nil` when nobody clicked.
+    /// Seconds from show to the completed hold; `nil` when nobody answered.
     public var secondsToAcknowledge: TimeInterval?
 
     public init(outcome: AttentionOutcome, secondsToAcknowledge: TimeInterval? = nil) {

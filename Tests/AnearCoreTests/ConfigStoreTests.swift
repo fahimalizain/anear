@@ -28,6 +28,7 @@ struct ConfigStoreTests {
             #expect(config.maxIntervalMinutes == 20)
             #expect(config.followCursor == false)
             #expect(config.holdSeconds == 4)
+            #expect(config.holdToAcknowledgeSeconds == 10)
             #expect(config.activeWithinMinutes == 2)
             #expect(config.placement == Placement(display: .pointer, anchor: .topCenter))
             #expect(config.arrivalSound == .glass)
@@ -51,6 +52,7 @@ struct ConfigStoreTests {
                 maxIntervalMinutes: 30,
                 followCursor: true,
                 holdSeconds: 7,
+                holdToAcknowledgeSeconds: 2.5,
                 activeWithinMinutes: 3,
                 placement: Placement(
                     display: .screen(id: "9F0A7A3C-0000-4000-8000-00000000ABCD", name: "Studio"),
@@ -190,6 +192,7 @@ struct ConfigStoreTests {
             // The attention keys postdate every file on disk today; all of them
             // must default to the new behaviour instead of failing the decode.
             #expect(loaded.activeWithinMinutes == 2)
+            #expect(loaded.holdToAcknowledgeSeconds == 10)
             #expect(loaded.placement == Placement(display: .pointer, anchor: .topCenter))
             #expect(loaded.arrivalSound == .glass)
             #expect(loaded.hapticTap)
@@ -283,6 +286,29 @@ struct ConfigStoreTests {
             .appendingPathComponent("config.json")
         #expect(url.path == expected.path)
         #expect(url.deletingLastPathComponent().deletingLastPathComponent() == appSupport)
+    }
+
+    @Test func saveClampsInvalidHoldToAcknowledgeSeconds() throws {
+        try withStore { store, _ in
+            let tooShort = AnearConfig(
+                lines: [Line(text: "x")],
+                minIntervalMinutes: 5,
+                maxIntervalMinutes: 30,
+                holdToAcknowledgeSeconds: 0.1
+            )
+            let tooLong = AnearConfig(
+                lines: [Line(text: "x")],
+                minIntervalMinutes: 5,
+                maxIntervalMinutes: 30,
+                holdToAcknowledgeSeconds: 40
+            )
+
+            try store.save(tooShort)
+            #expect(store.load().holdToAcknowledgeSeconds == 0.5)
+
+            try store.save(tooLong)
+            #expect(store.load().holdToAcknowledgeSeconds == 30)
+        }
     }
 
     @Test func saveClampsInvalidActiveWithinMinutes() throws {
@@ -392,6 +418,7 @@ struct ConfigStoreTests {
                 keys.isSuperset(
                     of: [
                         "activeWithinMinutes",
+                        "holdToAcknowledgeSeconds",
                         "placementAnchor",
                         "placementDisplay",
                         "arrivalSound",

@@ -15,9 +15,13 @@ public struct AnearConfig: Sendable, Equatable, Codable {
     public var followCursor: Bool
     /// Integer seconds the pill stays fully visible before the fade begins when
     /// escalation is off. With escalation on, the pill instead waits for a
-    /// click. The fade duration is a product constant
+    /// press-and-hold. The fade duration is a product constant
     /// (`OverlayTiming.fadeDuration`) and is not part of this field.
     public var holdSeconds: Int
+    /// Seconds the mouse button must be held down to acknowledge a line. The
+    /// dim asks for twice this. Clicking alone is deliberately not enough: a
+    /// reflex click is the habit the hold is meant to break.
+    public var holdToAcknowledgeSeconds: Double
     /// How recently the user must have touched the machine for a line to land.
     /// Idling past this window freezes the countdown and closes a waiting line
     /// as `.away`, so an overnight Mac never nags an empty chair.
@@ -30,7 +34,7 @@ public struct AnearConfig: Sendable, Equatable, Codable {
     public var hapticTap: Bool
     /// Whether an unacknowledged line escalates to the dim.
     public var escalationEnabled: Bool
-    /// Seconds the pill waits for a click before the dim takes over.
+    /// Seconds the pill waits for a hold before the dim takes over.
     public var escalateAfterSeconds: Int
     /// Dim every screen, or only the display the line landed on.
     public var dimAllScreens: Bool
@@ -41,6 +45,7 @@ public struct AnearConfig: Sendable, Equatable, Codable {
         maxIntervalMinutes: Int = 20,
         followCursor: Bool = false,
         holdSeconds: Int = Int(OverlayTiming.holdDuration),
+        holdToAcknowledgeSeconds: Double = 10,
         activeWithinMinutes: Int = 2,
         placement: Placement = Placement(),
         arrivalSound: ArrivalSound = .defaultValue,
@@ -54,6 +59,7 @@ public struct AnearConfig: Sendable, Equatable, Codable {
         self.maxIntervalMinutes = maxIntervalMinutes
         self.followCursor = followCursor
         self.holdSeconds = holdSeconds
+        self.holdToAcknowledgeSeconds = holdToAcknowledgeSeconds
         self.activeWithinMinutes = activeWithinMinutes
         self.placement = placement
         self.arrivalSound = arrivalSound
@@ -78,6 +84,9 @@ public struct AnearConfig: Sendable, Equatable, Codable {
         holdSeconds =
             try container.decodeIfPresent(Int.self, forKey: .holdSeconds)
             ?? Int(OverlayTiming.holdDuration)
+        holdToAcknowledgeSeconds =
+            try container.decodeIfPresent(Double.self, forKey: .holdToAcknowledgeSeconds)
+            ?? AnearConfig.defaultHoldToAcknowledgeSeconds
         activeWithinMinutes =
             try container.decodeIfPresent(Int.self, forKey: .activeWithinMinutes)
             ?? AnearConfig.defaultActiveWithinMinutes
@@ -106,6 +115,7 @@ public struct AnearConfig: Sendable, Equatable, Codable {
         try container.encode(maxIntervalMinutes, forKey: .maxIntervalMinutes)
         try container.encode(followCursor, forKey: .followCursor)
         try container.encode(holdSeconds, forKey: .holdSeconds)
+        try container.encode(holdToAcknowledgeSeconds, forKey: .holdToAcknowledgeSeconds)
         try container.encode(activeWithinMinutes, forKey: .activeWithinMinutes)
         try container.encode(placement.anchor, forKey: .placementAnchor)
         try container.encode(placement.display.kindValue, forKey: .placementDisplay)
@@ -124,14 +134,17 @@ public struct AnearConfig: Sendable, Equatable, Codable {
     /// `max` is never below `min`, `holdSeconds` is at least 1 so the pill is
     /// never spawned invisible, `activeWithinMinutes` is at least 1 (a zero
     /// window would read every moment as away), and `escalateAfterSeconds` is
-    /// at least 5 so the dim cannot pounce. A specific display with no id falls
-    /// back to the pointer's screen. Applied on both load and save. Empty
+    /// at least 5 so the dim cannot pounce. `holdToAcknowledgeSeconds` is held
+    /// to 0.5…30: under half a second is a click in disguise, and the dim then
+    /// asks for twice whatever the pill asks. A specific display with no id
+    /// falls back to the pointer's screen. Applied on both load and save. Empty
     /// `lines` is *not* touched here: saving an empty list is allowed (the next
     /// load restores the starter pack).
     public mutating func validate() {
         minIntervalMinutes = max(1, minIntervalMinutes)
         maxIntervalMinutes = max(minIntervalMinutes, maxIntervalMinutes)
         holdSeconds = max(1, holdSeconds)
+        holdToAcknowledgeSeconds = min(30, max(0.5, holdToAcknowledgeSeconds))
         activeWithinMinutes = max(1, activeWithinMinutes)
         escalateAfterSeconds = max(5, escalateAfterSeconds)
         if case .screen(let id, _) = placement.display, id.isEmpty {
@@ -141,6 +154,7 @@ public struct AnearConfig: Sendable, Equatable, Codable {
 
     public static let defaultActiveWithinMinutes = 2
     public static let defaultEscalateAfterSeconds = 20
+    public static let defaultHoldToAcknowledgeSeconds: Double = 10
 
     /// Declared by hand because both `init(from:)` and `encode(to:)` are, so
     /// the compiler would not synthesize the key set.
@@ -150,6 +164,7 @@ public struct AnearConfig: Sendable, Equatable, Codable {
         case maxIntervalMinutes
         case followCursor
         case holdSeconds
+        case holdToAcknowledgeSeconds
         case activeWithinMinutes
         case placementAnchor
         case placementDisplay
@@ -175,12 +190,17 @@ public struct AnearConfig: Sendable, Equatable, Codable {
         TimeInterval(holdSeconds)
     }
 
+    /// How long the pill must be held to acknowledge. The dim doubles it.
+    public var holdToAcknowledgeDuration: TimeInterval {
+        TimeInterval(holdToAcknowledgeSeconds)
+    }
+
     /// How long without input counts as away.
     public var activeWithinDuration: TimeInterval {
         TimeInterval(activeWithinMinutes * 60)
     }
 
-    /// How long the pill waits for a click before the dim takes over.
+    /// How long the pill waits for a hold before the dim takes over.
     public var escalateAfterDuration: TimeInterval {
         TimeInterval(escalateAfterSeconds)
     }

@@ -64,13 +64,23 @@ A line no longer appears beside the cursor. It lands at a chosen anchor —
 **top-center** by default, on the screen with the pointer — with a small random
 jitter, so it never arrives on the same pixel twice. The arrival is abrupt on
 purpose: it springs past full size and settles, on a rotating accent tint, with
-an optional system sound and a trackpad tap. The pill then **waits to be
-clicked**: a click answers it with a quick pop, and a read-only weekly stats
-line keeps score. If the click does not come within 20 seconds the screen dims
-(all screens, by default) and the line is re-presented large and centered on
-its display; a click anywhere dismisses the dim. It never traps you — the dim
-lets go on its own after 60 seconds, needs no keyboard focus, and if you walk
-away first the line closes quietly without counting against you. **Pause** is a
+an optional system sound and a trackpad tap. The pill then **waits for a
+press-and-hold** — 10 seconds by default — and while you hold, the words light
+up left to right and a thin accent line fills underneath, so answering means
+reading. A completed hold pops the pill away; a click, a release, or dragging
+off is not an answer, and the progress springs back. A read-only weekly stats
+line keeps score.
+
+If the hold does not come within 20 seconds the screen dims (all screens, by
+default) and the line is re-presented large and centered on its display as a
+card. The dim asks for **twice** the hold (20 seconds by default), and only on
+that card: pressing the
+wash anywhere else just nudges the card and brightens its hint. A deadline
+never cuts a hold in flight: if the dim or the pill comes due while you are
+holding, it waits for you to finish or let go. It never traps
+you — the dim lets go on its own after 60 seconds, needs no keyboard focus, and
+if you walk away first the line closes quietly without counting against you.
+**Pause** is a
 submenu of five durations — **15 Minutes**, **1 Hour**,
 **3 Hours**, **Today** (until midnight), and **Indefinitely**. Picking
 one stops the cadence from that moment, ticks that option, and relabels
@@ -82,13 +92,14 @@ its own — rolling a fresh 8–20 minute wait, not a line. **Indefinitely**
 never expires by itself. The pause survives relaunch, deadline included.
 **Preview** shows the next line from a shuffle bag
 over your lines (the eight-line first-person starter pack until you edit
-them) through the full delivery — placement, arrival, and the dim — paused or
-not. Previews are never counted in the stats.
+them) through the full delivery — placement, arrival, the press-and-hold, and
+the dim — paused or not. Previews are never counted in the stats.
 
 **Config…** opens a small window: placement (display, anchor, follow-cursor
 for the legacy near-pointer anchor), arrival (sound with a **Play** sample,
-haptic tap), escalation (on/off, seconds before the dim, dim all screens or
-just the line's display), the interval bounds ("Every [min] to [max] minutes"),
+haptic tap), the press-and-hold length (the dim asks for twice), escalation
+(on/off, seconds before the dim, dim all screens or just the line's display),
+the interval bounds ("Every [min] to [max] minutes"),
 the activity window ("Only show if I've been active in the last [X] min"), the
 hold used when escalation is off, the current lines one first-person line per
 row, last week's noticing stats, and the config file path. **Preview** in the
@@ -96,8 +107,8 @@ window runs the draft line through the draft settings; **Preview dim** opens
 the dim straight away to test escalation; **Save** parses the lines and
 numbers, validates them, persists everything, then closes the window (Save
 is explicit — closing the window via the red traffic light never saves).
-Lines, interval, placement, arrival, and escalation live in a real JSON file
-at
+Lines, interval, placement, arrival, hold, and escalation live in a real JSON
+file at
 `~/Library/Application Support/Anear/config.json` (pretty-printed, created
 on first Save; the window shows its path and can reveal it in Finder).
 Delivery outcomes live beside it in `attention.json` (the last 500 entries).
@@ -123,8 +134,9 @@ consumes the one-shot flag.
       (display + anchor + injectable jitter), unit tested
 - [x] Attention-grabbing arrival: spring onset, rotating accent palette,
       optional system sound + trackpad tap, unit tested palette
-- [x] Click-to-acknowledge pill (non-activating, never key), timed dim
-      escalation with a 60 s safety cap, Preview + Preview dim
+- [x] Press-and-hold acknowledgement (read-along words + accent progress,
+      twice as long on the dim and only on its card), timed dim escalation
+      with a 60 s safety cap, Preview + Preview dim
 - [x] Bounded attention log (`attention.json`) + last-7-days summary, unit
       tested with a unique temp file per test
 - [x] Config store (JSON file) + shuffle bag (starter pack lines, no

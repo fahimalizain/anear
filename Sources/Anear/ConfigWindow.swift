@@ -82,8 +82,10 @@ final class ConfigModel: ObservableObject {
     @Published var minMinutes: String = ""
     @Published var maxMinutes: String = ""
     /// Draft hold, in whole seconds, as typed. Only used when escalation is
-    /// off: with escalation on, the pill waits for a click instead of fading.
+    /// off: with escalation on, the pill waits for a press instead of fading.
     @Published var holdSeconds: String = ""
+    /// Draft press-and-hold length for the pill, as typed. The dim doubles it.
+    @Published var holdToAcknowledgeSeconds: String = ""
     /// Draft activity window, in whole minutes, as typed; a line may only land
     /// if there was input within this window.
     @Published var activeWithinMinutes: String = ""
@@ -143,6 +145,7 @@ final class ConfigModel: ObservableObject {
         minMinutes = String(config.minIntervalMinutes)
         maxMinutes = String(config.maxIntervalMinutes)
         holdSeconds = String(config.holdSeconds)
+        holdToAcknowledgeSeconds = String(config.holdToAcknowledgeSeconds)
         activeWithinMinutes = String(config.activeWithinMinutes)
         followCursor = config.followCursor
         anchor = config.placement.anchor
@@ -213,6 +216,8 @@ final class ConfigModel: ObservableObject {
             maxIntervalMinutes: Int(maxMinutes) ?? 20,
             followCursor: followCursor,
             holdSeconds: Int(holdSeconds) ?? Int(OverlayTiming.holdDuration),
+            holdToAcknowledgeSeconds: Double(holdToAcknowledgeSeconds)
+                ?? AnearConfig.defaultHoldToAcknowledgeSeconds,
             activeWithinMinutes: Int(activeWithinMinutes) ?? AnearConfig.defaultActiveWithinMinutes,
             placement: Placement(display: selectedDisplay, anchor: anchor),
             arrivalSound: arrivalSound,
@@ -238,6 +243,7 @@ struct ConfigView: View {
                 VStack(alignment: .leading, spacing: 14) {
                     placementSection
                     arrivalSection
+                    acknowledgeSection
                     escalationSection
                     intervalSection
                     activitySection
@@ -317,6 +323,25 @@ struct ConfigView: View {
         }
     }
 
+    /// How long the line must be held. The dim asks for twice this, and the
+    /// wording says so: a reflex click is the habit the hold is breaking.
+    private var acknowledgeSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Acknowledge")
+                .font(.headline)
+            HStack(spacing: 6) {
+                Text("Hold to acknowledge")
+                TextField("10", text: $model.holdToAcknowledgeSeconds)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 56)
+                Text("s (twice as long on the dim)")
+            }
+            Text("Clicking is not enough: hold the line until it lets go.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+
     /// What happens when the line is not clicked: the dim, its deadline, and
     /// whether it covers every screen.
     private var escalationSection: some View {
@@ -334,7 +359,7 @@ struct ConfigView: View {
                 Toggle("All screens", isOn: $model.dimAllScreens)
             }
             .disabled(!model.escalationEnabled)
-            Text("Click the line to dismiss it. The dim lets go on its own after 60 seconds.")
+            Text("Hold the card to let it go. It releases on its own after 60 seconds.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }

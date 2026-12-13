@@ -36,7 +36,7 @@ final class OverlayController {
         var shownAt: Date
         var accent: PillAccent
         var text: String
-        var display: PlacementDisplay
+        var placement: Placement
         var allScreens: Bool
         var isPreview: Bool
         var holdSeconds: TimeInterval
@@ -74,8 +74,28 @@ final class OverlayController {
     private var localMonitor: Any?
     private var globalMonitor: Any?
 
+    /// How long a burst of screen-change notifications settles before one
+    /// handling pass: the system often posts several for a single change.
+    private static let screenChangeDebounce: TimeInterval = 0.25
+    private var screenObserver: NSObjectProtocol?
+    private var screenChangeWork: DispatchWorkItem?
+
+    init() {
+        screenObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.scheduleScreenChangeHandling()
+        }
+    }
+
     deinit {
         stopTracking()
+        screenChangeWork?.cancel()
+        if let screenObserver {
+            NotificationCenter.default.removeObserver(screenObserver)
+        }
     }
 
     /// Delivers one line: picks the tint, places the pill, plays the cues, then
@@ -117,7 +137,7 @@ final class OverlayController {
             shownAt: now,
             accent: accent,
             text: text,
-            display: config.placement.display,
+            placement: config.placement,
             allScreens: config.dimAllScreens,
             isPreview: isPreview,
             holdSeconds: config.holdToAcknowledgeDuration,
@@ -197,7 +217,7 @@ final class OverlayController {
         size.width = min(size.width, OverlayGeometry.maxWidth)
         panel.setContentSize(size)
         panel.alphaValue = 1
-        positionPanel(config: config)
+        positionPanel(placement: config.placement)
         // Ordering a panel front can clear the capture exclusion, so it is
         // re-applied here rather than only in the panel's init.
         panel.excludeFromCapture()
@@ -213,25 +233,80 @@ final class OverlayController {
     /// Places the panel for one show: the configured anchor on the configured
     /// display, with a small jitter so the line never lands twice in the same
     /// spot. A saved display that is not connected falls back to the pointer's
-    /// screen inside `ScreenResolver`.
-    private func positionPanel(config: AnearConfig) {
+    /// screen inside `ScreenResolver`; when there are no screens at all the
+    /// frame is left alone and the next notification tries again.
+    private func positionPanel(placement: Placement) {
         let cursor = NSEvent.mouseLocation
-        guard let screen = ScreenResolver.screen(for: config.placement.display, cursor: cursor)
-        else { return }
+        guard let screen = ScreenResolver.screen(for: placement.display, cursor: cursor) else {
+            return
+        }
 
         var jitter = CGVector.zero
-        if config.placement.anchor != .nearPointer {
+        if placement.anchor != .nearPointer {
             var generator = SystemRandomNumberGenerator()
             jitter = AnchorPlacement.jitter(using: &generator)
         }
         let origin = AnchorPlacement.place(
-            anchor: config.placement.anchor,
+            anchor: placement.anchor,
             panelSize: panel.frame.size,
             visibleFrame: screen.visibleFrame,
             cursor: cursor,
             jitter: jitter
         )
         panel.setFrameOrigin(origin)
+    }
+
+    /// Coalesces a burst of screen-change notifications into one pass. The
+    /// system posts several for a resolution switch or a monitor plug, and a
+    /// rebuild per notification would flicker.
+    private func scheduleScreenChangeHandling() {
+        screenChangeWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.handleScreenChange() }
+        screenChangeWork = work
+        DispatchQueue.main.asyncAfter(
+            deadline: .now() + Self.screenChangeDebounce,
+            execute: work
+        )
+    }
+
+    /// A display changed while a line is on screen: a resolution switch, a
+    /// cable, a clamshell, a re-arrangement. The delivery itself is untouched —
+    /// the timeline, the escalation deadline and any in-flight hold keep
+    /// running — only the frames move.
+    private func handleScreenChange() {
+        screenChangeWork = nil
+        guard delivery != nil else { return }
+        if dimIsUp {
+            rebuildDim()
+        } else {
+            repositionPill()
+        }
+    }
+
+    /// Re-places the pill on the re-resolved display. A fresh jitter is fine;
+    /// only the frame changes.
+    private func repositionPill() {
+        guard let delivery, panel.isVisible else { return }
+        positionPanel(placement: delivery.placement)
+    }
+
+    /// Rebuilds the dim at the current display frames, keeping the safety-cap
+    /// clock (`dimEscalatedAt` and the pending release timer) exactly where it
+    /// was. A press that was in flight is dropped by the rebuild; if the cap had
+    /// already come due under that press, it is honoured now.
+    private func rebuildDim() {
+        guard dimIsUp, let delivery else { return }
+        let token = generation
+        dim.rebuild(
+            text: delivery.text,
+            accent: delivery.accent,
+            on: ScreenResolver.screen(for: delivery.placement.display),
+            allScreens: delivery.allScreens,
+            holdSeconds: delivery.holdSeconds,
+            onHoldEnded: { [weak self] in self?.dimHoldEnded(token: token) },
+            onAcknowledge: { [weak self] in self?.acknowledge(token: token) }
+        )
+        releaseDim(token: token)
     }
 
     /// The escalation: re-present the line large on the target display and wash
@@ -286,7 +361,7 @@ final class OverlayController {
         dim.present(
             text: delivery.text,
             accent: delivery.accent,
-            on: ScreenResolver.screen(for: delivery.display),
+            on: ScreenResolver.screen(for: delivery.placement.display),
             allScreens: delivery.allScreens,
             holdSeconds: delivery.holdSeconds,
             onHoldEnded: { [weak self] in self?.dimHoldEnded(token: token) },

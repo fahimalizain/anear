@@ -141,6 +141,14 @@ is fine; the PR squash is what lands on master.
   With escalation off the pill falls back to the `holdSeconds`
   hold-then-fade. The dim's panels sit at `.screenSaver` level with
   `.canJoinAllSpaces` + `.fullScreenAuxiliary`.
+- **Screen changes mid-delivery re-place the pill and rebuild the dim.** A
+  resolution switch, a monitor plug, a clamshell, or an arrangement change
+  must not strand the line on a vanished display or leave the dim on stale
+  frames. `OverlayController` observes
+  `NSApplication.didChangeScreenParametersNotification` and coalesces bursts
+  over ~0.25 s; the safety-cap clock, the escalation deadline, and the arrival
+  are untouched (no re-sound, no new fade-in), and a press dropped by a
+  rebuild is not logged.
 - **Presence gates delivery, not just the countdown.** `activeWithinMinutes`
   (default 2) is the idle window `PresenceMonitor` compares against, and
   `SparseScheduler` still freezes while not present. A line waiting for a

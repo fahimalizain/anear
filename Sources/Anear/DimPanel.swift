@@ -273,7 +273,69 @@ final class DimController {
         onHoldEnded: @escaping () -> Void,
         onAcknowledge: @escaping () -> Void
     ) {
+        replacePanels(
+            text: text,
+            accent: accent,
+            on: target,
+            allScreens: allScreens,
+            holdSeconds: holdSeconds,
+            alpha: 0,
+            onHoldEnded: onHoldEnded,
+            onAcknowledge: onAcknowledge
+        )
+        guard !panels.isEmpty else { return }
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0.4
+            context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            for panel in panels {
+                panel.animator().alphaValue = 1
+            }
+        }
+    }
+
+    /// Rebuilds the panels for a screen change without restarting the
+    /// escalation: fresh frames for the current displays, snapped in because
+    /// the dim was already up, and any in-flight card press dropped. A rebuild
+    /// is not a release, so the drop does not report to the delivery loop; the
+    /// caller re-checks the safety cap afterwards.
+    func rebuild(
+        text: String,
+        accent: PillAccent,
+        on target: NSScreen?,
+        allScreens: Bool,
+        holdSeconds: TimeInterval,
+        onHoldEnded: @escaping () -> Void,
+        onAcknowledge: @escaping () -> Void
+    ) {
+        replacePanels(
+            text: text,
+            accent: accent,
+            on: target,
+            allScreens: allScreens,
+            holdSeconds: holdSeconds,
+            alpha: 1,
+            onHoldEnded: onHoldEnded,
+            onAcknowledge: onAcknowledge
+        )
+    }
+
+    /// Tears the current set down and builds a fresh one. The caller picks the
+    /// starting alpha: zero for a new escalation (fade in), one for a rebuild.
+    private func replacePanels(
+        text: String,
+        accent: PillAccent,
+        on target: NSScreen?,
+        allScreens: Bool,
+        holdSeconds: TimeInterval,
+        alpha: CGFloat,
+        onHoldEnded: @escaping () -> Void,
+        onAcknowledge: @escaping () -> Void
+    ) {
         for panel in panels {
+            // These panels are being replaced, so a press ending on one is a
+            // discard, not a release the delivery loop should hear about.
+            panel.onHoldEnded = nil
+            panel.cancelHold()
             panel.orderOut(nil)
         }
         panels = []
@@ -295,7 +357,7 @@ final class DimController {
             if showsLine {
                 targetPanel = panel
             }
-            panel.alphaValue = 0
+            panel.alphaValue = alpha
             panel.orderFrontRegardless()
             panel.excludeFromCapture()
             panels.append(panel)
@@ -304,14 +366,6 @@ final class DimController {
         // Every wash points the eye at the one card that can acknowledge.
         for panel in panels {
             panel.onNudge = { [weak targetPanel] in targetPanel?.nudge() }
-        }
-
-        NSAnimationContext.runAnimationGroup { context in
-            context.duration = 0.4
-            context.timingFunction = CAMediaTimingFunction(name: .easeOut)
-            for panel in panels {
-                panel.animator().alphaValue = 1
-            }
         }
     }
 

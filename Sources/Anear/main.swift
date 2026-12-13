@@ -455,14 +455,19 @@ extension MenuActions: NSMenuDelegate {
 let menuActions = MenuActions()
 
 /// The menu-bar glyph: a bar with a near-dot, keyed to black + alpha for
-/// template rendering. `Bundle.module` serves the SPM resources under
-/// `swift run`; the packaged `.app` falls back to the PNGs that
-/// `make-app.sh` copies into `Bundle.main`'s Resources. Both 1x and @2x
-/// representations are attached so the icon stays crisp on retina.
+/// template rendering. The packaged `.app` reads the PNGs that `make-app.sh`
+/// copies into `Bundle.main`'s Resources; `Bundle.module` serves the SPM
+/// resources under `swift run`. `Bundle.module` is only touched when
+/// `Bundle.main` has nothing: its accessor traps when the SPM bundle is not
+/// beside the executable or at the build path baked in at compile time, which
+/// is exactly the installed `.app`. Both 1x and @2x representations are
+/// attached so the icon stays crisp on retina.
 private func menuBarTemplateImage() -> NSImage? {
     let image = NSImage(size: NSSize(width: 18, height: 18))
     var found = false
-    for bundle in [Bundle.module, Bundle.main] {
+    for bundle in [{ Bundle.main }, { Bundle.module }] {
+        guard !found else { break }
+        let bundle = bundle()
         for name in ["MenuBarTemplate@2x", "MenuBarTemplate"] {
             guard let url = bundle.url(forResource: name, withExtension: "png"),
                 let representation = NSImage(contentsOf: url)?.representations.first

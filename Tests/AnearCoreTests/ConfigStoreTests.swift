@@ -28,6 +28,14 @@ struct ConfigStoreTests {
             #expect(config.maxIntervalMinutes == 20)
             #expect(config.followCursor == false)
             #expect(config.holdSeconds == 4)
+            #expect(config.holdToAcknowledgeSeconds == 10)
+            #expect(config.activeWithinMinutes == 2)
+            #expect(config.placement == Placement(display: .pointer, anchor: .topCenter))
+            #expect(config.arrivalSound == .glass)
+            #expect(config.hapticTap == true)
+            #expect(config.escalationEnabled == true)
+            #expect(config.escalateAfterSeconds == 20)
+            #expect(config.dimAllScreens == true)
             // Loading must not create the file.
             #expect(FileManager.default.fileExists(atPath: fileURL.path) == false)
         }
@@ -43,7 +51,18 @@ struct ConfigStoreTests {
                 minIntervalMinutes: 5,
                 maxIntervalMinutes: 30,
                 followCursor: true,
-                holdSeconds: 7
+                holdSeconds: 7,
+                holdToAcknowledgeSeconds: 2.5,
+                activeWithinMinutes: 3,
+                placement: Placement(
+                    display: .screen(id: "9F0A7A3C-0000-4000-8000-00000000ABCD", name: "Studio"),
+                    anchor: .bottomRight
+                ),
+                arrivalSound: .submarine,
+                hapticTap: false,
+                escalationEnabled: false,
+                escalateAfterSeconds: 45,
+                dimAllScreens: false
             )
 
             try store.save(config)
@@ -170,6 +189,16 @@ struct ConfigStoreTests {
 
             #expect(loaded.followCursor == false)
             #expect(loaded.holdSeconds == 4)
+            // The attention keys postdate every file on disk today; all of them
+            // must default to the new behaviour instead of failing the decode.
+            #expect(loaded.activeWithinMinutes == 2)
+            #expect(loaded.holdToAcknowledgeSeconds == 10)
+            #expect(loaded.placement == Placement(display: .pointer, anchor: .topCenter))
+            #expect(loaded.arrivalSound == .glass)
+            #expect(loaded.hapticTap)
+            #expect(loaded.escalationEnabled)
+            #expect(loaded.escalateAfterSeconds == 20)
+            #expect(loaded.dimAllScreens)
             #expect(
                 loaded.lines
                     == [
@@ -257,5 +286,152 @@ struct ConfigStoreTests {
             .appendingPathComponent("config.json")
         #expect(url.path == expected.path)
         #expect(url.deletingLastPathComponent().deletingLastPathComponent() == appSupport)
+    }
+
+    @Test func saveClampsInvalidHoldToAcknowledgeSeconds() throws {
+        try withStore { store, _ in
+            let tooShort = AnearConfig(
+                lines: [Line(text: "x")],
+                minIntervalMinutes: 5,
+                maxIntervalMinutes: 30,
+                holdToAcknowledgeSeconds: 0.1
+            )
+            let tooLong = AnearConfig(
+                lines: [Line(text: "x")],
+                minIntervalMinutes: 5,
+                maxIntervalMinutes: 30,
+                holdToAcknowledgeSeconds: 40
+            )
+
+            try store.save(tooShort)
+            #expect(store.load().holdToAcknowledgeSeconds == 0.5)
+
+            try store.save(tooLong)
+            #expect(store.load().holdToAcknowledgeSeconds == 30)
+        }
+    }
+
+    @Test func saveClampsInvalidActiveWithinMinutes() throws {
+        try withStore { store, _ in
+            let invalid = AnearConfig(
+                lines: [Line(text: "x")],
+                minIntervalMinutes: 5,
+                maxIntervalMinutes: 30,
+                activeWithinMinutes: 0
+            )
+
+            try store.save(invalid)
+
+            #expect(store.load().activeWithinMinutes == 1)
+        }
+    }
+
+    @Test func saveClampsInvalidEscalateAfterSeconds() throws {
+        try withStore { store, _ in
+            let invalid = AnearConfig(
+                lines: [Line(text: "x")],
+                minIntervalMinutes: 5,
+                maxIntervalMinutes: 30,
+                escalateAfterSeconds: 1
+            )
+
+            try store.save(invalid)
+
+            #expect(store.load().escalateAfterSeconds == 5)
+        }
+    }
+
+    @Test func unknownEnumRawValuesDecodeAsDefaults() throws {
+        try withStore { store, fileURL in
+            // A config written by a newer Anear (or hand-edited badly) must not
+            // fail the whole decode: each enum falls back to its default.
+            let json = """
+                {
+                  "lines" : [
+                    {
+                      "id" : "11111111-1111-1111-1111-111111111111",
+                      "text" : "hi"
+                    }
+                  ],
+                  "minIntervalMinutes" : 3,
+                  "maxIntervalMinutes" : 7,
+                  "placementAnchor" : "ceiling",
+                  "placementDisplay" : "projector",
+                  "arrivalSound" : "klaxon"
+                }
+                """
+            try Data(json.utf8).write(to: fileURL)
+
+            let loaded = store.load()
+
+            #expect(loaded.placement.anchor == .topCenter)
+            #expect(loaded.placement.display == .pointer)
+            #expect(loaded.arrivalSound == .glass)
+            #expect(loaded.lines.count == 1)
+        }
+    }
+
+    @Test func screenPlacementWithoutAnIDFallsBackToPointer() throws {
+        try withStore { store, fileURL in
+            let json = """
+                {
+                  "lines" : [
+                    {
+                      "id" : "11111111-1111-1111-1111-111111111111",
+                      "text" : "hi"
+                    }
+                  ],
+                  "minIntervalMinutes" : 3,
+                  "maxIntervalMinutes" : 7,
+                  "placementDisplay" : "screen",
+                  "placementDisplayName" : "Ghost"
+                }
+                """
+            try Data(json.utf8).write(to: fileURL)
+
+            #expect(store.load().placement.display == .pointer)
+        }
+    }
+
+    @Test func saveWritesEveryNewKeySoOldFilesUpgrade() throws {
+        try withStore { store, fileURL in
+            let json = """
+                {
+                  "lines" : [
+                    {
+                      "id" : "11111111-1111-1111-1111-111111111111",
+                      "text" : "hi"
+                    }
+                  ],
+                  "minIntervalMinutes" : 3,
+                  "maxIntervalMinutes" : 7
+                }
+                """
+            try Data(json.utf8).write(to: fileURL)
+
+            try store.save(store.load())
+
+            let object = try JSONSerialization.jsonObject(with: Data(contentsOf: fileURL))
+            let dictionary = try #require(object as? [String: Any])
+            let keys = Set(dictionary.keys)
+            #expect(
+                keys.isSuperset(
+                    of: [
+                        "activeWithinMinutes",
+                        "holdToAcknowledgeSeconds",
+                        "placementAnchor",
+                        "placementDisplay",
+                        "arrivalSound",
+                        "hapticTap",
+                        "escalationEnabled",
+                        "escalateAfterSeconds",
+                        "dimAllScreens",
+                    ]
+                )
+            )
+            // A pointer placement writes no screen id or name.
+            #expect(!keys.contains("placementDisplayID"))
+            #expect(!keys.contains("placementDisplayName"))
+        }
     }
 }
